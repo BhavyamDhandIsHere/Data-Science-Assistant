@@ -9,7 +9,26 @@ from typing import Literal
 
 
 def _load_dotenv_if_present() -> None:
-    """Load key=value pairs from .env in CWD or project root without extra dependencies."""
+    """
+    Load key=value pairs from .env in current working directory or project root.
+
+    This is a lightweight dotenv loader that avoids adding an external dependency.
+    It checks two locations for .env files (in that order) and loads the first one found.
+    Duplicate keys across files are handled by using the first value seen.
+
+    Search Order:
+        1. Current working directory (Path.cwd() / ".env")
+        2. Project root (two directories up from this module)
+
+    Parsing Rules:
+        - Empty lines are ignored
+        - Lines starting with "#" are treated as comments
+        - Values may be optionally quoted with single or double quotes
+        - Only keys not already in os.environ are loaded (prevents overwriting)
+
+    Note: This is an internal helper function. For external use, prefer LLMConfig.from_env()
+    which calls this function and constructs the full configuration.
+    """
     candidates = [
         Path.cwd() / ".env",
         Path(__file__).resolve().parents[2] / ".env",
@@ -33,12 +52,51 @@ def _load_dotenv_if_present() -> None:
 
 @dataclass
 class LLMConfig:
-    provider: Literal["none", "gemini", "openai"] = "none"
+    """
+    Runtime configuration for optional LLM narrative enhancement.
+
+    This dataclass holds the provider and credentials needed to call external
+    LLM APIs (Gemini or OpenAI). If not configured or credentials missing,
+    the system gracefully degrades to deterministic fallbacks.
+
+    Attributes:
+        provider: The LLM provider to use. One of "none" (disabled), "gemini", or "openai".
+            Defaults to "gemini" for convenience but will fall back if not configured.
+        api_key: The API key for the chosen provider. If None, the provider is disabled.
+        model: The specific model name to use. Defaults vary by provider:
+            - Gemini: "gemini-2.5-flash"
+            - OpenAI: "gpt-4o-mini"
+
+    Class Methods:
+        from_env(): Creates LLMConfig by reading environment variables or .env file.
+
+    Properties:
+        is_enabled: Returns True if provider is configured with a valid API key.
+    """
+
+    provider: Literal["none", "gemini", "openai"] = "gemini"
     api_key: str | None = None
     model: str | None = None
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
+        """
+        Create LLMConfig by loading credentials from environment or .env file.
+
+        Loads .env from current working directory or project root if present.
+        Checks for GEMINI_API_KEY first, then OPENAI_API_KEY. Falls back to
+        "none" if no API keys are found.
+
+        Environment Variables:
+            GEMINI_API_KEY: API key for Google Gemini (tested first).
+            ADSA_GEMINI_MODEL: Optional model override (default: gemini-2.5-flash).
+            OPENAI_API_KEY: API key for OpenAI (checked if no Gemini key).
+            ADSA_OPENAI_MODEL: Optional model override (default: gpt-4o-mini).
+
+        Returns:
+            LLMConfig populated with the first available provider and credentials,
+            or a disabled config if no keys are found.
+        """
         _load_dotenv_if_present()
         if os.getenv("GEMINI_API_KEY"):
             return cls(
@@ -56,11 +114,46 @@ class LLMConfig:
 
     @property
     def is_enabled(self) -> bool:
+        """
+        Check if the LLM provider is properly configured and enabled.
+
+        Returns:
+            True if provider is not "none" and api_key is non-empty,
+            False otherwise.
+        """
         return self.provider != "none" and bool(self.api_key)
 
 
 def generate_llm_text(prompt: str, config: LLMConfig | None, max_tokens: int = 450) -> str | None:
-    """Generate concise narrative text via Gemini or OpenAI, returning None on failure or disabled."""
+    """
+    Generate concise narrative text via Gemini or OpenAI, returning None on failure or disabled.
+
+    This function provides optional LLM-enhanced narrative generation for reports.
+    If no LLM is configured or an error occurs, it returns None to signal the
+    caller to fall back to deterministic text generation.
+
+    Args:
+        prompt: The user prompt containing data summary and context for the LLM.
+            Typically includes statistics, model performance metrics, and other
+            relevant information needed for narrative generation.
+        config: LLM configuration specifying provider and credentials. If None
+            or disabled, returns None immediately.
+        max_tokens: Maximum tokens for the LLM response. Default is 450 tokens.
+
+    Returns:
+        Generated text from the LLM, stripped of leading/trailing whitespace,
+        or None if:
+        - config is None or has is_enabled == False
+        - API call fails (any exception)
+        - Response body is empty
+
+    Notes:
+        - Uses temperature=0.2 for deterministic, consistent outputs.
+        - OpenAI calls use a system prompt instructing the model to be a "concise
+          senior data scientist" who sticks strictly to provided numbers and facts.
+        - Graceful degradation: all failures return None, allowing callers to use
+          deterministic fallback narrative.
+    """
     if config is None or not config.is_enabled:
         return None
 

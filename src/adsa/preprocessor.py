@@ -34,12 +34,50 @@ from .state import (
 
 
 class IQRClipper(BaseEstimator, TransformerMixin):
-    """Clip numeric features to [Q1 - factor*IQR, Q3 + factor*IQR] learned strictly on train data."""
+    """
+    Clip numeric features to [Q1 - factor*IQR, Q3 + factor*IQR] learned strictly on train data.
+
+    This transformer implements leak-free outlier clipping using the Interquartile Range (IQR)
+    method. The bounds are computed exclusively from training data during ``fit``, then applied
+    to both training and test data during ``transform``. This ensures no information from the
+    test set leaks into the preprocessing pipeline.
+
+    For columns with IQR of 0 (near-constant values), the bounds are left unbounded
+    (-inf/inf) to avoid unnecessary transformation.
+
+    Attributes:
+        factor: The multiplier for IQR bounds. Default is 1.5 (Tukey's fences).
+        lower_bounds_: Learned lower bounds for each feature (after fit).
+        upper_bounds_: Learned upper bounds for each feature (after fit).
+    """
 
     def __init__(self, factor: float = 1.5):
+        """
+        Initialize the IQR Clipper transformer.
+
+        Args:
+            factor: The multiplier for computing clipping bounds. Default is 1.5,
+                corresponding to Tukey's fences (Q1 - 1.5*IQR, Q3 + 1.5*IQR).
+        """
         self.factor = factor
 
     def fit(self, X: np.ndarray, y: Any = None) -> "IQRClipper":
+        """
+        Compute IQR-based clipping bounds from the input data.
+
+        Bounds are computed using the formula:
+        - Lower: Q1 - factor * IQR
+        - Upper: Q3 + factor * IQR
+
+        For near-constant columns (IQR = 0), bounds remain unbounded.
+
+        Args:
+            X: Input feature matrix of shape (n_samples, n_features).
+            y: Ignored, present for API compatibility with sklearn transformers.
+
+        Returns:
+            self: The fitted transformer instance.
+        """
         arr = np.asarray(X, dtype=float)
         q25 = np.nanpercentile(arr, 25, axis=0)
         q75 = np.nanpercentile(arr, 75, axis=0)
@@ -51,10 +89,29 @@ class IQRClipper(BaseEstimator, TransformerMixin):
         return self
 
     def transform(self, X: np.ndarray) -> np.ndarray:
+        """
+        Clip values to the learned IQR bounds.
+
+        Args:
+            X: Input feature matrix of shape (n_samples, n_features).
+
+        Returns:
+            Transformed array with values clipped to [lower_bounds_, upper_bounds_].
+        """
         arr = np.asarray(X, dtype=float)
         return np.clip(arr, self.lower_bounds_, self.upper_bounds_)
 
     def get_feature_names_out(self, input_features: Any = None) -> np.ndarray:
+        """
+        Get output feature names for the transformer.
+
+        Args:
+            input_features: Optional list of input feature names. If None, returns
+                generic names like ['x0', 'x1', ...].
+
+        Returns:
+            Array of feature names matching the input dimensionality.
+        """
         if input_features is not None:
             return np.asarray(input_features, dtype=object)
         return np.asarray([f"x{i}" for i in range(len(self.lower_bounds_))], dtype=object)
@@ -62,6 +119,37 @@ class IQRClipper(BaseEstimator, TransformerMixin):
 
 @dataclass
 class PreparedData:
+    """
+    Container for fully preprocessed train/test datasets ready for model training.
+
+    This dataclass holds all the artifacts produced by the preprocessing pipeline,
+    including raw and transformed data, fitted transformers, and metadata needed
+    for downstream tasks like model training and interpretation.
+
+    Attributes:
+        X_train_raw: Raw training features after row-level cleaning (before transformer).
+        X_test_raw: Raw test features after row-level cleaning (before transformer).
+        y_train: Training target values as numpy array.
+        y_test: Test target values as numpy array.
+        preprocessor_template: Unfitted ColumnTransformer template (useful for cloning).
+        fitted_preprocessor: ColumnTransformer fitted on training data only.
+        X_train_transformed: Training features after applying fitted_preprocessor.
+        X_test_transformed: Test features after applying fitted_preprocessor.
+        feature_names: List of feature names after transformation (may differ from input
+            due to one-hot encoding expanding categorical columns).
+        class_names: For classification tasks, the ordered list of class labels.
+            Maps to y_train values via label_encoder.
+        label_encoder: Fitted LabelEncoder for classification targets (None for regression).
+        cleaning_summary: Dictionary summarizing data cleaning operations, including
+            - initial_rows: Original dataset row count
+            - dropped_target_na: Rows dropped due to missing target
+            - dropped_duplicates: Number of duplicate rows removed
+            - clean_rows: Total rows after cleaning
+            - train_rows, test_rows: Split sizes
+            - raw_features: Number of input features
+            - transformed_features: Number of output features (after encoding)
+    """
+
     X_train_raw: pd.DataFrame
     X_test_raw: pd.DataFrame
     y_train: np.ndarray
@@ -77,7 +165,30 @@ class PreparedData:
 
 
 def build_column_transformer(plan: PreprocessingPlan) -> ColumnTransformer:
-    """Construct an unfitted sklearn ColumnTransformer matching the approved PreprocessingPlan."""
+    """
+    Construct an unfitted sklearn ColumnTransformer matching the approved PreprocessingPlan.
+
+    This function builds a sklearn Pipeline-based ColumnTransformer that implements the
+    full preprocessing strategy specified in the plan, including imputation, outlier
+    clipping, encoding, and scaling.
+
+    Args:
+        plan: The preprocessing plan detailing which columns to transform, how to
+            handle imputation, encoding, scaling, and outlier treatment.
+
+    Returns:
+        An unfitted ColumnTransformer that can be fit on training data.
+
+    Raises:
+        ValueError: If no numeric or categorical feature columns remain after applying
+            the plan's column selections.
+
+    Notes:
+        - Numeric columns: Imputation (mean/median if specified) → IQR clipping (if enabled)
+          → Standard/Robust/MinMax scaling (as specified)
+        - Categorical columns: Imputation (most_frequent/constant) → OneHot or Ordinal encoding
+        - Remainder columns ("drop" by default) are excluded from output
+    """
     transformers: list[tuple[str, Any, list[str]]] = []
 
     if plan.numeric_columns:
@@ -132,6 +243,20 @@ def build_column_transformer(plan: PreprocessingPlan) -> ColumnTransformer:
 
 
 def _extract_feature_names(ct: ColumnTransformer, fallback_cols: list[str]) -> list[str]:
+    """
+    Extract feature names from a fitted ColumnTransformer.
+
+    Attempts to retrieve feature names using sklearn's get_feature_names_out method,
+    falling back to the provided column names if that fails. This is needed because
+    ColumnTransformer may change feature dimensionality (e.g., one-hot encoding).
+
+    Args:
+        ct: A fitted or unfitted ColumnTransformer.
+        fallback_cols: List of original feature names to use if extraction fails.
+
+    Returns:
+        List of feature names after transformation.
+    """
     try:
         names = ct.get_feature_names_out()
         return [str(n) for n in names]
@@ -144,7 +269,40 @@ def prepare_datasets(
     framing: ProblemFraming,
     plan: PreprocessingPlan,
 ) -> PreparedData:
-    """Apply row-level cleaning, train/test split, and fit the approved preprocessor on train only."""
+    """
+    Apply row-level cleaning, train/test split, and fit the approved preprocessor on train only.
+
+    This is the main preprocessing orchestration function that:
+    1. Removes rows with missing target values
+    2. Optionally removes duplicates
+    3. Filters to active numeric/categorical columns (excluding target and dropped columns)
+    4. Coerces types and handles missing values appropriately
+    5. Splits data into train/test sets (with stratification for classification)
+    6. Fits column transformer on training data only
+    7. Transforms both train and test sets
+    8. Returns all artifacts needed for model training
+
+    Args:
+        df: Input DataFrame containing all features and target column.
+        framing: Problem framing specifying the target column and task type.
+        plan: Preprocessing plan detailing column selections, imputation, encoding,
+            scaling, and outlier handling strategies.
+
+    Returns:
+        PreparedData containing raw and transformed train/test splits, fitted
+        preprocessor, feature names, and cleaning summary metadata.
+
+    Raises:
+        ValueError: If target column not found in dataset.
+        ValueError: If preprocessing plan leaves 0 active feature columns.
+
+    Notes:
+        - Stratification is applied for classification when all classes have sufficient
+          samples and the test set can hold at least one sample per class.
+        - For regression, targets with NaN values are filtered out before splitting.
+        - Imputation is done in a leak-free manner: statistics computed during fit
+          are applied to both train and test sets.
+    """
     target_col = framing.target_column
     if target_col not in df.columns:
         raise ValueError(f"Target column '{target_col}' not found in dataset.")

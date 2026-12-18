@@ -25,7 +25,29 @@ def suggest_problem_framing(
     target_override: str | None = None,
     task_override: TaskType | None = None,
 ) -> ProblemFraming:
-    """Suggest target column, task type, ignored columns, and primary evaluation metric."""
+    """Suggest target column, task type, ignored columns, and primary evaluation metric.
+
+    Analyzes the dataset profile to automatically determine the most appropriate
+    target column and task type (classification or regression), identifies columns
+    that should be ignored (identifiers, constants, datetimes, text), and selects
+    a primary evaluation metric based on the task.
+
+    Args:
+        profile: DatasetProfile object containing column metadata and type inference
+            results from data inspection.
+        target_override: Optional column name to use as the target instead of the
+            automated suggestion.
+        task_override: Optional TaskType to use instead of the automated inference
+            (e.g., TaskType.CLASSIFICATION or TaskType.REGRESSION).
+
+    Returns:
+        ProblemFraming: A dataclass containing:
+            - target_column: The selected target column name
+            - task_type: CLASSIFICATION or REGRESSION
+            - ignored_columns: List of column names excluded from features
+            - primary_metric: "f1_weighted" for classification, "r2" for regression
+            - rationale: Explanation of the framing decisions
+    """
     target = target_override or profile.suggested_target or profile.columns[-1].name
     task = task_override or profile.suggested_task
 
@@ -72,7 +94,38 @@ def suggest_preprocessing_plan(
     framing: ProblemFraming,
     llm_config: LLMConfig | None = None,
 ) -> PreprocessingPlan:
-    """Analyze DatasetProfile and ProblemFraming to propose a leak-free preprocessing plan."""
+    """Analyze DatasetProfile and ProblemFraming to propose a leak-free preprocessing plan.
+
+    Examines the dataset columns, their characteristics (missingness, type, cardinality),
+    and the problem framing to generate a comprehensive preprocessing strategy. Handles
+    column dropping decisions, imputation strategies, outlier treatment, scaling, and
+    encoding choices. Optionally enhances the rationale with LLM-generated explanations.
+
+    Args:
+        profile: DatasetProfile object containing column metadata, missing statistics,
+            skewness, and uniqueness information.
+        framing: ProblemFraming specifying target column, task type, and ignored columns.
+        llm_config: Optional LLMConfig for generating enriched natural language
+            explanations of the preprocessing choices.
+
+    Returns:
+        PreprocessingPlan: A dataclass containing:
+            - drop_duplicates: Whether to remove duplicate rows
+            - drop_columns: Columns to exclude from features
+            - numeric_columns: List of numeric feature column names
+            - categorical_columns: List of categorical feature column names
+            - numeric_impute: Strategy (MEDIAN by default, or as decided)
+            - categorical_impute: Strategy (MOST_FREQUENT or as decided)
+            - outlier_strategy: IQR_CLIP or NONE based on skewness detection
+            - scaling: ROBUST (if outliers) or STANDARD otherwise
+            - categorical_encoding: ORDINAL (high cardinality) or ONEHOT (low cardinality)
+            - test_size: 0.25 (small) or 0.2 (standard) based on dataset size
+            - cv_folds: 3 (small) or 5 (standard) based on dataset size
+            - random_state: Fixed seed for reproducibility
+            - use_class_weight: True if classification with class imbalance
+            - rationale: List of explanatory strings for each decision
+            - llm_notes: Optional LLM-generated explanation if enabled
+    """
     rationale: list[str] = []
     drop_cols = list(dict.fromkeys(framing.ignored_columns))
 
@@ -186,7 +239,30 @@ def suggest_candidate_models(
     framing: ProblemFraming,
     plan: PreprocessingPlan,
 ) -> list[ModelCandidateConfig]:
-    """Recommend a balanced suite of Classical ML models and a PyTorch Tabular MLP."""
+    """Recommend a balanced suite of Classical ML models and a PyTorch Tabular MLP.
+
+    Generates a curated list of model candidates appropriate for the dataset size,
+    task type, and preprocessing plan. Includes linear models (fast baselines),
+    ensemble methods (Random Forest, HistGradientBoosting), kernel methods (SVM),
+    and a deep learning option (PyTorch MLP) for non-linear representation learning.
+
+    Args:
+        profile: DatasetProfile providing row count and dataset characteristics for
+            model suitability decisions (e.g., SVM only enabled for n_rows <= 5000).
+        framing: ProblemFraming specifying the task type (classification vs regression)
+            and whether class weighting may be needed.
+        plan: PreprocessingPlan revealing available features, encodings, and whether
+            class weighting is recommended.
+
+    Returns:
+        list[ModelCandidateConfig]: A list of model configurations, each containing:
+            - model_id: Unique identifier for the model type
+            - display_name: Human-readable model name for reports
+            - family: ModelFamily enum categorizing the algorithm
+            - enabled: Boolean indicating if the model is suitable for this dataset
+            - hyperparams: Dictionary of tuned hyperparameter values
+            - rationale: Explanation of why this model fits the task
+    """
     n_rows = profile.n_rows
     mlp_hidden = [128, 64] if n_rows >= 400 else [64, 32]
     mlp_epochs = 60 if n_rows >= 300 else 45
@@ -307,7 +383,25 @@ def build_executive_summary(
     chosen_model_id: str,
     llm_config: LLMConfig | None = None,
 ) -> str:
-    """Build a crisp executive summary from observed results (optionally enhanced by LLM)."""
+    """Build a crisp executive summary from observed results (optionally enhanced by LLM).
+
+    Synthesizes the dataset profile, problem framing, training results, and chosen
+    model into a concise natural language summary. Can optionally use an LLM to
+    generate a more narrative summary comparing model performances.
+
+    Args:
+        profile: DatasetProfile containing the dataset name, shape, and memory usage.
+        framing: ProblemFraming with target column and task type information.
+        results: List of TrainingResult objects from all evaluated models.
+        chosen_model_id: The model_id string of the selected champion model.
+        llm_config: Optional LLMConfig for generating enriched natural language
+            summary. If not enabled, returns a deterministic summary format.
+
+    Returns:
+        str: An executive summary paragraph (or deterministic multi-sentence string)
+            describing the data science workflow outcome, key metrics, and
+            model performance comparison.
+    """
     successful = [r for r in results if not r.error]
     chosen = next((r for r in successful if r.model_id == chosen_model_id), None)
     if not chosen and successful:

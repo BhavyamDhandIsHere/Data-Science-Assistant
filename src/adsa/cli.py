@@ -33,6 +33,21 @@ console = Console()
 
 
 def _gate_prompt(gate_name: str, auto_approve: bool) -> str:
+    """Prompt the user for an action at an approval gate.
+
+    Displays a prompt with three options: approve (a), edit (e), or reject (r).
+    In non-interactive mode (auto_approve=True), automatically approves.
+
+    Args:
+        gate_name: The human-readable name of the gate being prompted for,
+            displayed in the prompt to inform the user of the decision point.
+        auto_approve: If True, skip the prompt and automatically return "a"
+            (approve), useful for scripting or batch mode.
+
+    Returns:
+        str: The user's choice as a single character: "a" (approve), "e" (edit),
+            or "r" (reject).
+    """
     if auto_approve:
         console.print(f"[green]Auto-approved:[/green] {gate_name}")
         return "a"
@@ -47,7 +62,17 @@ def _gate_prompt(gate_name: str, auto_approve: bool) -> str:
 
 @app.command("samples")
 def list_samples() -> None:
-    """List built-in sample datasets and materialize CSVs in ./data."""
+    """List built-in sample datasets and materialize CSVs in ./data.
+
+    Retrieves the built-in sample datasets (customer_churn, housing_prices,
+    breast_cancer, diabetes), downloads or reuses the CSV files, and displays
+    a formatted table of available samples with their descriptions and paths.
+    This command also ensures the ./data directory exists and contains the
+    required sample files.
+
+    Returns:
+        None: Output is printed directly to the console.
+    """
     paths = ensure_sample_csvs(Path("data"))
     table = Table(title="Available Sample Datasets")
     table.add_column("Name", style="cyan", no_wrap=True)
@@ -80,7 +105,34 @@ def run_assistant(
         False, "--auto-approve", help="Automatically approve all gates (non-interactive mode)."
     ),
 ) -> None:
-    """Run the human-in-the-loop Autonomous Data Science Assistant workflow."""
+    """Run the human-in-the-loop Autonomous Data Science Assistant workflow.
+
+    Executes the complete end-to-end data science workflow with interactive
+    human approval gates (or auto-approval mode). The workflow consists of:
+    1. Inspect: Profile the dataset and suggest problem framing
+    2. Preprocess: Generate a preprocessing plan with feature engineering
+    3. Train: Fit multiple candidate models and compare performance
+    4. Report: Generate Markdown and HTML reports with the champion model
+
+    Args:
+        data: Path to a local dataset file (CSV, TSV, Parquet, or JSON).
+            Mutually exclusive with --sample.
+        sample: Name of a built-in sample dataset. If neither --data nor --sample
+            is provided, defaults to "customer_churn".
+        target: Optional name of the target column to use instead of the
+            automated suggestion from data inspection.
+        output_dir: Root directory where reports, model artifacts, and charts
+            will be saved. Defaults to "./outputs".
+        auto_approve: If True, skip all interactive gates and automatically
+            approve all decisions with the default options.
+
+    Returns:
+        None: Results are printed to console and artifacts are written to disk.
+
+    Raises:
+        typer.Exit: Raised with code 1 if any gate is rejected by the user,
+            terminating the workflow early.
+    """
     if data is None and sample is None:
         sample = "customer_churn"
         console.print(

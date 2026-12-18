@@ -33,7 +33,31 @@ from .trainer import train_and_evaluate_candidates
 
 
 class AssistantOrchestrator:
-    """Stateful step-gated orchestrator for the Autonomous Data Science Assistant."""
+    """Stateful step-gated orchestrator for the Autonomous Data Science Assistant.
+
+    Manages the complete end-to-end machine learning workflow with explicit human
+    approval gates. Each stage must be approved before proceeding to the next,
+    ensuring transparency and control over automated decisions. Supports both
+    interactive mode (with prompts) and non-interactive mode (auto-approve).
+
+    Attributes:
+        df (pd.DataFrame): Copy of the input dataset (never modified in place).
+        output_root (Path): Root directory for all outputs and reports.
+        llm_config (LLMConfig): Configuration for optional LLM enhancements.
+        session (WorkflowSession): Current workflow state and stage.
+        dataset_name (str): Human-readable dataset identifier.
+        source_path (str | None): Original data source path for audit trails.
+        prepared_data (PreparedData | None): Transformed train/test splits after
+            preprocessing completes.
+
+    Args:
+        df: Input DataFrame containing the dataset to be processed.
+        dataset_name: Human-readable name for the dataset in reports.
+        source_path: Optional path string for audit trail in the session log.
+        output_root: Root directory for reports, model artifacts, and charts.
+        llm_config: Optional LLM configuration for narrative generation. If None,
+            uses default configuration from environment variables.
+    """
 
     def __init__(
         self,
@@ -56,6 +80,17 @@ class AssistantOrchestrator:
         self.prepared_data: PreparedData | None = None
 
     def _require_stage(self, expected: WorkflowStage) -> None:
+        """Validate that the current workflow stage matches the expected stage.
+
+        Ensures state machine transitions are valid and prevents operating on
+        data that isn't ready for the requested operation.
+
+        Args:
+            expected: The WorkflowStage that is required for the upcoming operation.
+
+        Raises:
+            RuntimeError: If the current session stage doesn't match the expected stage.
+        """
         if self.session.stage != expected:
             raise RuntimeError(
                 f"Invalid workflow transition: expected stage '{expected.value}', "
@@ -63,13 +98,33 @@ class AssistantOrchestrator:
             )
 
     def _persist_session(self) -> None:
+        """Persist the current workflow session state to a JSON file.
+
+        Creates the output directory if needed and writes the session state
+        (including all approvals, profiles, and results) to session.json.
+        This enables workflow resumption and provides an audit trail.
+        """
         self.output_dir.mkdir(parents=True, exist_ok=True)
         (self.output_dir / "session.json").write_text(
             self.session.model_dump_json(indent=2), encoding="utf-8"
         )
 
     def start_inspection(self, target_override: str | None = None) -> WorkflowSession:
-        """Stage 1: Inspect the dataset and propose problem framing for Gate 1."""
+        """Stage 1: Inspect the dataset and propose problem framing for Gate 1.
+
+        Analyzes the raw DataFrame to detect column types, missing values,
+        outliers, and suggest an appropriate target column and task type.
+        This is the first step in the automated workflow.
+
+        Args:
+            target_override: Optional column name to use as target instead of
+            automatic suggestion from naming patterns.
+
+        Returns:
+            WorkflowSession: Updated session with dataset_profile and
+            problem_framing populated, and stage set to
+            AWAITING_PROBLEM_APPROVAL.
+        """
         profile = inspect_dataframe(
             self.df,
             dataset_name=self.dataset_name,
@@ -89,7 +144,23 @@ class AssistantOrchestrator:
         reviewer_note: str = "",
         approve: bool = True,
     ) -> WorkflowSession:
-        """Gate 1: Human approves/modifies target column, task type, and ignored columns."""
+        """Gate 1: Human approves/modifies target column, task type, and ignored columns.
+
+        Records the reviewer's decision about the problem framing and transitions
+        to the preprocessing stage. If rejected, the workflow is aborted.
+
+        Args:
+            approved_framing: Optional modified ProblemFraming from human review.
+                If None, uses the original proposed framing.
+            reviewer_note: Optional note from the reviewer explaining their
+                decision or any concerns.
+            approve: If True, accepts the framing; if False, rejects and aborts.
+
+        Returns:
+            WorkflowSession: Updated session with stage set to
+            AWAITING_PREPROCESSING_APPROVAL (if approved) or
+            ABORTED (if rejected).
+        """
         self._require_stage(WorkflowStage.AWAITING_PROBLEM_APPROVAL)
         assert self.session.dataset_profile is not None
         assert self.session.problem_framing is not None
@@ -156,7 +227,22 @@ class AssistantOrchestrator:
         reviewer_note: str = "",
         approve: bool = True,
     ) -> WorkflowSession:
-        """Gate 2: Human approves/modifies preprocessing steps, split, and CV folds."""
+        """Gate 2: Human approves/modifies preprocessing steps, split, and CV folds.
+
+        Records the reviewer's decision about the preprocessing plan and transitions
+        to the model candidate selection stage. If rejected, the workflow is aborted.
+
+        Args:
+            approved_plan: Optional modified PreprocessingPlan from human review.
+                If None, uses the original proposed plan.
+            reviewer_note: Optional note from the reviewer explaining their
+                decision or any concerns.
+            approve: If True, accepts the plan; if False, rejects and aborts.
+
+        Returns:
+            WorkflowSession: Updated session with stage set to
+            AWAITING_MODEL_APPROVAL (if approved) or ABORTED (if rejected).
+        """
         self._require_stage(WorkflowStage.AWAITING_PREPROCESSING_APPROVAL)
         assert self.session.dataset_profile is not None
         assert self.session.problem_framing is not None
@@ -219,7 +305,26 @@ class AssistantOrchestrator:
         approve: bool = True,
         progress_callback: Any | None = None,
     ) -> WorkflowSession:
-        """Gate 3: Human approves candidate models & hyperparameters, then runs training."""
+        """Gate 3: Human approves candidate models & hyperparameters, then runs training.
+
+        Records the reviewer's decision about model selection and initiates
+        the actual model training and evaluation process. If rejected, the workflow
+        is aborted before any training begins.
+
+        Args:
+            approved_candidates: Optional modified list of ModelCandidateConfig
+                objects. If None, uses the originally proposed candidates.
+            reviewer_note: Optional note from the reviewer explaining their
+                decision or any concerns.
+            approve: If True, proceeds with training; if False, rejects and aborts.
+            progress_callback: Optional callable invoked during training to report
+                progress as (current_index, total, model_name).
+
+        Returns:
+            WorkflowSession: Updated session with training_results populated,
+            stage set to AWAITING_REPORT_APPROVAL (if approved) or
+            ABORTED (if rejected).
+        """
         self._require_stage(WorkflowStage.AWAITING_MODEL_APPROVAL)
         assert self.session.problem_framing is not None
         assert self.session.preprocessing_plan is not None
@@ -285,7 +390,26 @@ class AssistantOrchestrator:
         reviewer_note: str = "",
         approve: bool = True,
     ) -> WorkflowSession:
-        """Gate 4: Human confirms final champion model and approves report/artifact export."""
+        """Gate 4: Human confirms final champion model and approves report/artifact export.
+
+        Final approval gate that selects the champion model and generates all
+        output artifacts (Markdown report, HTML report, model bundle). If rejected,
+        the workflow is aborted before any reports are generated.
+
+        Args:
+            selected_model_id: Optional model_id of the selected champion. If None,
+                uses the recommended model from training results.
+            reviewer_note: Optional note from the reviewer explaining their
+                decision or any concerns.
+            approve: If True, generates reports and artifacts; if False, rejects.
+
+        Returns:
+            WorkflowSession: Updated session with artifacts populated,
+            stage set to COMPLETED (if approved) or ABORTED (if rejected).
+
+        Raises:
+            RuntimeError: If no valid trained models are available to select.
+        """
         self._require_stage(WorkflowStage.AWAITING_REPORT_APPROVAL)
         assert self.session.dataset_profile is not None
         assert self.session.problem_framing is not None

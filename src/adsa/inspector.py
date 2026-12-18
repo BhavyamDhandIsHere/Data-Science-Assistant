@@ -34,7 +34,22 @@ ID_NAME_TOKENS = ("id", "uuid", "guid", "index", "key", "code")
 
 
 def load_dataframe(path: str | Path) -> pd.DataFrame:
-    """Load a tabular dataset from CSV, TSV, or Parquet."""
+    """Load a tabular dataset from CSV, TSV, Parquet, or JSON.
+
+    Detects the file format from the extension and uses the appropriate
+    pandas reader to load the data into a DataFrame.
+
+    Args:
+        path: Path to the dataset file. Supports relative or absolute paths.
+            Must be one of: .csv, .tsv, .parquet, .pq, or .json.
+
+    Returns:
+        pd.DataFrame: The loaded dataset with inferred dtypes.
+
+    Raises:
+        FileNotFoundError: If the specified file path does not exist.
+        ValueError: If the file extension is not a supported format.
+    """
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Dataset file not found: {p}")
@@ -51,6 +66,17 @@ def load_dataframe(path: str | Path) -> pd.DataFrame:
 
 
 def _safe_float(val: Any) -> float | None:
+    """Convert a value to a rounded float, returning None for invalid values.
+
+    Handles NaN, infinity, and type conversion errors gracefully by returning None.
+
+    Args:
+        val: Any value that can be converted to float.
+
+    Returns:
+        float | None: The rounded float value (4 decimal places), or None if the
+        input is None, NaN, infinity, or cannot be converted to float.
+    """
     if val is None or (isinstance(val, float) and (np.isnan(val) or np.isinf(val))):
         return None
     try:
@@ -61,6 +87,21 @@ def _safe_float(val: Any) -> float | None:
 
 
 def _looks_like_identifier(name: str, series: pd.Series, n_rows: int) -> bool:
+    """Determine if a column appears to be an identifier based on name and pattern.
+
+    Checks if the column name contains identifier-like tokens (id, uuid, etc.) and if
+    the values have a high unique ratio, suggesting they are unique identifiers
+    rather than predictive features.
+
+    Args:
+        name: The column name to check for identifier-like patterns.
+        series: The column values to analyze for uniqueness.
+        n_rows: Total number of rows in the DataFrame (for ratio calculation).
+
+    Returns:
+        bool: True if the column appears to be an identifier (should be dropped),
+        False otherwise.
+    """
     if n_rows < 20:
         return False
     lower = name.lower()
@@ -80,6 +121,20 @@ def _looks_like_identifier(name: str, series: pd.Series, n_rows: int) -> bool:
 
 
 def _infer_column_kind(name: str, series: pd.Series, n_rows: int) -> InferredColumnKind:
+    """Infer the semantic kind of a column based on name and data patterns.
+
+    Categorizes columns into semantic types: CONSTANT, BOOLEAN, DATETIME,
+    IDENTIFIER, NUMERIC, TEXT, or CATEGORICAL. Handles edge cases like
+    datetime strings in object columns and high-cardinality text.
+
+    Args:
+        name: The column name (used for identifier pattern matching).
+        series: The column's values to analyze.
+        n_rows: Total number of rows in the DataFrame (for ratio calculations).
+
+    Returns:
+        InferredColumnKind: The inferred semantic kind of the column.
+    """
     non_null = series.dropna()
     nunique = non_null.nunique()
 
@@ -116,7 +171,18 @@ def _infer_column_kind(name: str, series: pd.Series, n_rows: int) -> InferredCol
 
 
 def infer_task_for_target(series: pd.Series) -> TaskType:
-    """Infer whether predicting `series` is a classification or regression problem."""
+    """Infer whether predicting `series` is a classification or regression problem.
+
+    Analyzes the target column's dtype, number of unique values, and value types
+    to determine the appropriate task type for machine learning.
+
+    Args:
+        series: The target column values to analyze.
+
+    Returns:
+        TaskType: TaskType.CLASSIFICATION for discrete/boolean/string targets,
+        TaskType.REGRESSION for continuous numeric targets with many unique values.
+    """
     non_null = series.dropna()
     if pd.api.types.is_bool_dtype(series) or pd.api.types.is_object_dtype(series) or isinstance(
         series.dtype, pd.CategoricalDtype
@@ -132,6 +198,19 @@ def infer_task_for_target(series: pd.Series) -> TaskType:
 
 
 def _suggest_target_column(df: pd.DataFrame, col_profiles: list[ColumnProfile]) -> str | None:
+    """Suggest an appropriate target column based on naming hints and column profiles.
+
+    Looks for columns with target-like names (target, label, y, etc.) first,
+    then falls back to the last non-identifier column.
+
+    Args:
+        df: The DataFrame whose columns are being inspected.
+        col_profiles: List of ColumnProfile objects with inferred kinds.
+
+    Returns:
+        str | None: The suggested target column name, or None if no suitable
+        column is found.
+    """
     non_id_cols = [
         cp.name
         for cp in col_profiles
@@ -153,7 +232,28 @@ def inspect_dataframe(
     target_override: str | None = None,
     llm_config: LLMConfig | None = None,
 ) -> DatasetProfile:
-    """Inspect a DataFrame and produce a structured DatasetProfile."""
+    """Inspect a DataFrame and produce a structured DatasetProfile.
+
+    Performs comprehensive statistical analysis of all columns, detecting
+    data types, missingness, outliers, skewness, and class balance. Generates
+    warnings for data quality issues and suggests appropriate ML preprocessing.
+
+    Args:
+        df: The DataFrame to inspect. Must contain at least 1 row and 2 columns.
+        dataset_name: Human-readable name for the dataset in reports.
+        source_path: Optional path string for audit trail in the profile.
+        target_override: Optional column name to use as target instead of
+            automatic suggestion from naming patterns.
+        llm_config: Optional LLMConfig for generating natural language
+            data quality summary via LLM.
+
+    Returns:
+        DatasetProfile: A comprehensive profile containing column statistics,
+        data quality warnings, and suggestions for target/task type.
+
+    Raises:
+        ValueError: If the DataFrame is empty or has fewer than 2 columns.
+    """
     if df.empty or len(df.columns) < 2:
         raise ValueError("Dataset must contain at least 1 row and 2 columns.")
 

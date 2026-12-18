@@ -13,7 +13,28 @@ from torch.utils.data import DataLoader, TensorDataset
 
 
 class _MLPNet(nn.Module):
+    """Multi-layer Perceptron network for tabular data.
+
+    A fully connected neural network with configurable hidden layers,
+    Layer Normalization, ReLU activations, and optional dropout.
+
+    Args:
+        in_dim: Number of input features.
+        out_dim: Number of output units (1 for regression, n_classes for classification).
+        hidden_dims: Sequence of integers specifying the number of neurons in each hidden layer.
+        dropout: Dropout probability to apply after each hidden layer activation.
+            If 0, no dropout is applied.
+    """
+
     def __init__(self, in_dim: int, out_dim: int, hidden_dims: Sequence[int], dropout: float):
+        """Initialize the MLP network.
+
+        Args:
+            in_dim: Number of input features.
+            out_dim: Number of output units.
+            hidden_dims: Sequence of hidden layer dimensions.
+            dropout: Dropout probability.
+        """
         super().__init__()
         layers: list[nn.Module] = []
         prev = in_dim
@@ -28,10 +49,39 @@ class _MLPNet(nn.Module):
         self.net = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward pass through the network.
+
+        Args:
+            x: Input tensor of shape (batch_size, in_dim).
+
+        Returns:
+            Output tensor of shape (batch_size, out_dim).
+        """
         return self.net(x)
 
 
 class _BaseTabularMLP(BaseEstimator):
+    """Base class for PyTorch tabular MLP models.
+
+    Provides common initialization and utility methods for
+    TabularMLPClassifier and TabularMLPRegressor.
+
+    Args:
+        hidden_dims: Sequence of integers specifying the number of neurons
+            in each hidden layer. Defaults to (128, 64).
+        dropout: Dropout probability to apply after each hidden layer activation.
+            Defaults to 0.2.
+        lr: Learning rate for the AdamW optimizer. Defaults to 2e-3.
+        weight_decay: L2 regularization weight decay. Defaults to 1e-4.
+        epochs: Maximum number of training epochs. Defaults to 50.
+        batch_size: Batch size for training. Defaults to 32.
+        val_fraction: Fraction of data to use for validation. Defaults to 0.15.
+            If dataset has fewer than 40 samples, validation is skipped.
+        patience: Number of epochs to wait for validation improvement before early stopping.
+            Defaults to 10.
+        random_state: Random seed for reproducibility. Defaults to 42.
+    """
+
     def __init__(
         self,
         hidden_dims: Sequence[int] = (128, 64),
@@ -44,6 +94,23 @@ class _BaseTabularMLP(BaseEstimator):
         patience: int = 10,
         random_state: int = 42,
     ):
+        """Initialize the base MLP model.
+
+        Args:
+            hidden_dims: Sequence of integers specifying the number of neurons
+                in each hidden layer. Defaults to (128, 64).
+            dropout: Dropout probability to apply after each hidden layer activation.
+                Defaults to 0.2.
+            lr: Learning rate for the AdamW optimizer. Defaults to 2e-3.
+            weight_decay: L2 regularization weight decay. Defaults to 1e-4.
+            epochs: Maximum number of training epochs. Defaults to 50.
+            batch_size: Batch size for training. Defaults to 32.
+            val_fraction: Fraction of data to use for validation. Defaults to 0.15.
+                If dataset has fewer than 40 samples, validation is skipped.
+            patience: Number of epochs to wait for validation improvement before early stopping.
+                Defaults to 10.
+            random_state: Random seed for reproducibility. Defaults to 42.
+        """
         self.hidden_dims = hidden_dims
         self.dropout = dropout
         self.lr = lr
@@ -55,14 +122,57 @@ class _BaseTabularMLP(BaseEstimator):
         self.random_state = random_state
 
     def _set_seed(self) -> None:
+        """Set random seeds for reproducibility.
+
+        Sets seeds for both PyTorch and NumPy using the configured
+        random_state to ensure reproducible results across runs.
+        """
         torch.manual_seed(int(self.random_state))
         np.random.seed(int(self.random_state))
 
 
 class TabularMLPClassifier(_BaseTabularMLP, ClassifierMixin):
-    """PyTorch Multi-Layer Perceptron for tabular binary/multiclass classification."""
+    """PyTorch Multi-Layer Perceptron for tabular binary/multiclass classification.
+
+    Wraps a PyTorch MLP model to provide a scikit-learn compatible API for
+    classification tasks. Supports both binary and multiclass classification.
+
+    Attributes:
+        classes_: Array of unique class labels seen during fit.
+        in_features_: Number of input features.
+        model_: Trained PyTorch MLP model.
+        history_: List of dictionaries containing training loss per epoch.
+
+    Args:
+        hidden_dims: Sequence of integers specifying the number of neurons
+            in each hidden layer. Defaults to (128, 64).
+        dropout: Dropout probability to apply after each hidden layer activation.
+            Defaults to 0.2.
+        lr: Learning rate for the AdamW optimizer. Defaults to 2e-3.
+        weight_decay: L2 regularization weight decay. Defaults to 1e-4.
+        epochs: Maximum number of training epochs. Defaults to 50.
+        batch_size: Batch size for training. Defaults to 32.
+        val_fraction: Fraction of data to use for validation. Defaults to 0.15.
+            If dataset has fewer than 40 samples, validation is skipped.
+        patience: Number of epochs to wait for validation improvement before early stopping.
+            Defaults to 10.
+        random_state: Random seed for reproducibility. Defaults to 42.
+    """
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "TabularMLPClassifier":
+        """Fit the MLP model to training data.
+
+        Trains the neural network using early stopping based on validation loss.
+        For binary classification, BCEWithLogitsLoss is used; for multiclass,
+        CrossEntropyLoss is used.
+
+        Args:
+            X: Training features of shape (n_samples, n_features).
+            y: Target labels of shape (n_samples,).
+
+        Returns:
+            self: Fitted estimator.
+        """
         self._set_seed()
         X_arr = np.asarray(X, dtype=np.float32)
         y_arr = np.asarray(y, dtype=np.int64)
@@ -151,6 +261,15 @@ class TabularMLPClassifier(_BaseTabularMLP, ClassifierMixin):
         return self
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        """Predict class probabilities for samples in X.
+
+        Args:
+            X: Samples to predict, of shape (n_samples, n_features).
+
+        Returns:
+            Array of shape (n_samples, n_classes) containing probability
+            estimates for each class.
+        """
         self.model_.eval()
         X_t = torch.from_numpy(np.asarray(X, dtype=np.float32))
         with torch.no_grad():
@@ -161,15 +280,62 @@ class TabularMLPClassifier(_BaseTabularMLP, ClassifierMixin):
             return torch.softmax(logits, dim=-1).numpy()
 
     def predict(self, X: np.ndarray) -> np.ndarray:
+        """Predict class labels for samples in X.
+
+        Args:
+            X: Samples to predict, of shape (n_samples, n_features).
+
+        Returns:
+            Predicted class labels of shape (n_samples,).
+        """
         proba = self.predict_proba(X)
         idx = np.argmax(proba, axis=1)
         return self.classes_[idx]
 
 
 class TabularMLPRegressor(_BaseTabularMLP, RegressorMixin):
-    """PyTorch Multi-Layer Perceptron for tabular regression with target normalization."""
+    """PyTorch Multi-Layer Perceptron for tabular regression with target normalization.
+
+    Wraps a PyTorch MLP model to provide a scikit-learn compatible API for
+    regression tasks. Automatically normalizes the target variable during training
+    for improved convergence and denormalizes predictions at inference time.
+
+    Attributes:
+        in_features_: Number of input features.
+        y_mean_: Mean of the target variable used for normalization.
+        y_std_: Standard deviation of the target variable used for normalization.
+        model_: Trained PyTorch MLP model.
+        history_: List of dictionaries containing training loss and R^2 score per epoch.
+
+    Args:
+        hidden_dims: Sequence of integers specifying the number of neurons
+            in each hidden layer. Defaults to (128, 64).
+        dropout: Dropout probability to apply after each hidden layer activation.
+            Defaults to 0.2.
+        lr: Learning rate for the AdamW optimizer. Defaults to 2e-3.
+        weight_decay: L2 regularization weight decay. Defaults to 1e-4.
+        epochs: Maximum number of training epochs. Defaults to 50.
+        batch_size: Batch size for training. Defaults to 32.
+        val_fraction: Fraction of data to use for validation. Defaults to 0.15.
+            If dataset has fewer than 40 samples, validation is skipped.
+        patience: Number of epochs to wait for validation improvement before early stopping.
+            Defaults to 10.
+        random_state: Random seed for reproducibility. Defaults to 42.
+    """
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "TabularMLPRegressor":
+        """Fit the MLP model to training data.
+
+        Trains the neural network using early stopping based on validation loss.
+        Target values are normalized during training and denormalized for predictions.
+
+        Args:
+            X: Training features of shape (n_samples, n_features).
+            y: Target values of shape (n_samples,).
+
+        Returns:
+            self: Fitted estimator.
+        """
         self._set_seed()
         X_arr = np.asarray(X, dtype=np.float32)
         y_arr = np.asarray(y, dtype=np.float32)
@@ -250,6 +416,15 @@ class TabularMLPRegressor(_BaseTabularMLP, RegressorMixin):
         return self
 
     def predict(self, X: np.ndarray) -> np.ndarray:
+        """Predict target values for samples in X.
+
+        Args:
+            X: Samples to predict, of shape (n_samples, n_features).
+
+        Returns:
+            Predicted target values of shape (n_samples,), denormalized to
+            the original scale.
+        """
         self.model_.eval()
         X_t = torch.from_numpy(np.asarray(X, dtype=np.float32))
         with torch.no_grad():
