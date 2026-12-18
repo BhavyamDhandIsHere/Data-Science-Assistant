@@ -37,6 +37,40 @@ An end-to-end **human-in-the-loop** Autonomous Data Science Assistant that inspe
 
 ## Quickstart
 
+### Environment Setup
+
+### Prerequisites
+
+- Python 3.10 or higher
+
+a. Clone the repository
+
+```bash
+git clone https://github.com
+cd repository-name
+```
+
+b. Create and activate a virtual environment
+**macOS / Linux:**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+**Windows (Command Prompt / PowerShell):**
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+```
+
+c. Install dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
 ### 1. Run the Streamlit Web App
 
 ```powershell
